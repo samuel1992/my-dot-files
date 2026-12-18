@@ -11,6 +11,20 @@ return {
 			vim.cmd("colorscheme solarized-dark")
 		end,
 	},
+	{
+		"folke/which-key.nvim",
+		event = "VeryLazy",
+		opts = {
+			spec = {
+				{ "<leader>f", group = "find" },
+				{ "<leader>g", group = "git" },
+				{ "<leader>l", group = "lsp" },
+				{ "<leader>c", group = "claude" },
+				{ "<leader>h", group = "harpoon" },
+				{ "<leader>S", group = "salesforce" },
+			},
+		},
+	},
 
 	-- Telescope
 	{
@@ -27,9 +41,7 @@ return {
 					mappings = {
 						i = {
 							["<C-n>"] = actions.cycle_history_next,
-							["<C-j>"] = actions.cycle_history_next,
 							["<C-p>"] = actions.cycle_history_prev,
-							["<C-k>"] = actions.cycle_history_prev,
 
 							["<C-j>"] = actions.move_selection_next,
 							["<C-k>"] = actions.move_selection_previous,
@@ -108,9 +120,12 @@ return {
 					"elixir",
 					"heex",
 					"javascript",
+					"typescript",
 					"tsx",
 					"html",
 					"apex",
+					"prisma",
+					"json",
 				},
 				highlight = { enable = true },
 				indent = { enable = true },
@@ -126,7 +141,14 @@ return {
 			require("mason").setup()
 
 			local mason_registry = require("mason-registry")
-			local tools = { "stylua", "black", "prettier" }
+			local tools = {
+				"stylua",
+				"black",
+				"isort",
+				"prettier",
+				"typescript-language-server",
+				"eslint-lsp",
+			}
 
 			for _, tool in ipairs(tools) do
 				local p = mason_registry.get_package(tool)
@@ -151,9 +173,51 @@ return {
 			vim.lsp.config("gopls", {})
 			vim.lsp.enable("gopls")
 
-			-- TypeScript/JavaScript
-			vim.lsp.config("ts_ls", {})
+			-- TypeScript/JavaScript.
+			--
+			-- tsserver is pinned to the *workspace* TypeScript when the project
+			-- ships one, so the editor and `tsc --noEmit` agree on diagnostics
+			-- instead of silently using whatever version ships with the LSP.
+			local function workspace_tsserver(root_dir)
+				if not root_dir then
+					return nil
+				end
+				local candidates = vim.fs.find("node_modules", {
+					path = root_dir,
+					upward = true,
+					type = "directory",
+					limit = math.huge,
+				})
+				for _, node_modules in ipairs(candidates) do
+					local lib = node_modules .. "/typescript/lib"
+					if vim.fn.isdirectory(lib) == 1 then
+						return lib
+					end
+				end
+				return nil
+			end
+
+			vim.lsp.config("ts_ls", {
+				before_init = function(_, config)
+					local tsserver = workspace_tsserver(config.root_dir)
+					if tsserver then
+						config.init_options = vim.tbl_deep_extend("force", config.init_options or {}, {
+							tsserver = { path = tsserver },
+						})
+					end
+				end,
+			})
 			vim.lsp.enable("ts_ls")
+
+			-- ESLint. This is what surfaces the project's actual rules in the
+			-- buffer (typescript-eslint recommended + the complexity gate);
+			-- it is a linter, not a formatter.
+			vim.lsp.config("eslint", {
+				settings = {
+					useFlatConfig = true,
+				},
+			})
+			vim.lsp.enable("eslint")
 
 			-- HTML
 			vim.lsp.config("html", {})
@@ -232,59 +296,10 @@ return {
 					["<C-d>"] = cmp.mapping.scroll_docs(4),
 				}),
 				sources = {
-					{ name = "copilot", group_index = 2 },
 					{ name = "nvim_lsp" },
 				},
 			})
 		end,
-	},
-
-	-- Copilot
-	{
-		"zbirenbaum/copilot-cmp",
-		config = function()
-			require("copilot_cmp").setup()
-		end,
-	},
-	{
-		-- 'github/copilot.vim',
-		"zbirenbaum/copilot.lua",
-		cmd = "Copilot",
-		event = "InsertEnter",
-		config = function()
-			require("copilot").setup({
-				panel = {
-					enabled = false,
-					auto_refresh = true,
-				},
-				suggestion = {
-					enabled = false,
-				},
-				filetypes = {
-					yaml = false,
-					markdown = true,
-					help = false,
-					gitcommit = false,
-					gitrebase = false,
-					hgcommit = false,
-					svn = false,
-					cvs = false,
-					["."] = false,
-				},
-			})
-		end,
-	},
-	{
-		"CopilotC-Nvim/CopilotChat.nvim",
-		dependencies = {
-			{ "zbirenbaum/copilot.lua" }, -- or zbirenbaum/copilot.lua
-			{ "nvim-lua/plenary.nvim", branch = "master" }, -- for curl, log and async functions
-		},
-		build = "make tiktoken", -- Only on MacOS or Linux
-		opts = {
-			-- See Configuration section for options
-		},
-		-- See Commands section for default commands if you want to lazy load on them
 	},
 
 	-- Git
@@ -311,7 +326,7 @@ return {
 			require("conform").setup({
 				formatters_by_ft = {
 					lua = { "stylua" },
-					python = { "ruff" },
+					python = { "isort", "black" },
 					javascript = { "prettier" },
 					typescript = { "prettier" },
 					json = { "prettier" },
@@ -321,9 +336,6 @@ return {
 					go = { "gofmt", "goimports" },
 				},
 			})
-			vim.keymap.set({ "n", "v" }, "<leader>lf", function()
-				require("conform").format({ lsp_fallback = true, timeout_ms = 5000 })
-			end)
 		end,
 	},
 
@@ -337,64 +349,6 @@ return {
 				},
 			})
 		end,
-	},
-
-	-- Avante
-
-	{
-		"yetone/avante.nvim",
-		-- if you want to build from source then do `make BUILD_FROM_SOURCE=true`
-		build = vim.fn.has("win32") ~= 0
-				and "powershell -ExecutionPolicy Bypass -File Build.ps1 -BuildFromSource false"
-			or "make",
-		event = "VeryLazy",
-		version = false, -- Never set this value to "*"! Never!
-		---@module 'avante'
-		---@type avante.Config
-		opts = {
-			-- add any opts here
-			-- this file can contain specific instructions for your project
-			instructions_file = "avante.md",
-			-- for example
-			provider = "deepseek",
-			providers = {
-				deepseek = {
-					__inherited_from = "openai",
-					api_key_name = "DEEPSEEK_API_KEY",
-					endpoint = "https://api.deepseek.com",
-					model = "deepseek-coder",
-				},
-			},
-		},
-		dependencies = {
-			"nvim-lua/plenary.nvim",
-			"MunifTanjim/nui.nvim",
-			{
-				-- support for image pasting
-				"HakonHarnes/img-clip.nvim",
-				event = "VeryLazy",
-				opts = {
-					-- recommended settings
-					default = {
-						embed_image_as_base64 = false,
-						prompt_for_file_name = false,
-						drag_and_drop = {
-							insert_mode = true,
-						},
-						-- required for Windows users
-						use_absolute_path = true,
-					},
-				},
-			},
-			{
-				-- Make sure to set this up properly if you have lazy=true
-				"MeanderingProgrammer/render-markdown.nvim",
-				opts = {
-					file_types = { "markdown", "Avante" },
-				},
-				ft = { "markdown", "Avante" },
-			},
-		},
 	},
 
 	-- Markdown previewer
@@ -499,22 +453,25 @@ return {
 
 			vim.keymap.set("n", "<C-e>", function()
 				harpoon.ui:toggle_quick_menu(harpoon:list())
-			end)
+			end, { desc = "Harpoon menu" })
 
 			vim.keymap.set("n", "<leader>ha", function()
 				harpoon:list():add()
-			end)
+			end, { desc = "Add file" })
 			vim.keymap.set("n", "<leader>hd", function()
 				harpoon:list():remove()
-			end)
-			vim.keymap.set("n", "<leader>hm", telescope.extensions.harpoon.marks)
+			end, { desc = "Remove file" })
+			vim.keymap.set("n", "<leader>hm", telescope.extensions.harpoon.marks, { desc = "Marks" })
 
 			vim.keymap.set("n", "<C-p>", function()
 				harpoon:list():prev()
-			end)
+			end, { desc = "Previous" })
 			vim.keymap.set("n", "<C-n>", function()
 				harpoon:list():next()
-			end)
+			end, { desc = "Next" })
 		end,
 	},
+
+	-- Diffview
+	{ "sindrets/diffview.nvim", dependencies = { "nvim-lua/plenary.nvim" }, opts = {} },
 }

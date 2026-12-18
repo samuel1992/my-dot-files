@@ -1,99 +1,180 @@
 local M = {}
 
-local keymap = vim.keymap.set
-local opts = { noremap = true, silent = true }
-
--- Set <leader>
 vim.g.mapleader = " "
+
+local function map(mode, lhs, rhs, desc)
+	vim.keymap.set(mode, lhs, rhs, { noremap = true, silent = true, desc = desc })
+end
+
+local function diffWorktree()
+	local paths = {}
+	for _, line in ipairs(vim.fn.systemlist({ "git", "worktree", "list", "--porcelain" })) do
+		local path = line:match("^worktree (.+)$")
+		if path then
+			table.insert(paths, path)
+		end
+	end
+
+	vim.ui.select(paths, { prompt = "Worktree" }, function(choice)
+		if choice then
+			vim.cmd("DiffviewOpen -C" .. vim.fn.fnameescape(choice))
+		end
+	end)
+end
+
+local function diffBranch()
+	vim.fn.system({ "git", "rev-parse", "--verify", "--quiet", "main" })
+	local base = vim.v.shell_error == 0 and "main" or "master"
+	vim.cmd("DiffviewOpen " .. base .. "...HEAD")
+end
+
+local function hunkJump(key, direction)
+	return function()
+		if vim.wo.diff then
+			vim.cmd.normal({ key, bang = true })
+		else
+			require("gitsigns").nav_hunk(direction)
+		end
+	end
+end
+
+local function fileReference()
+	local range = tostring(vim.fn.line("."))
+	if vim.fn.mode():match("[vV\22]") then
+		local first, last = vim.fn.line("v"), vim.fn.line(".")
+		first, last = math.min(first, last), math.max(first, last)
+		range = first == last and tostring(first) or first .. "-" .. last
+	end
+	return "@" .. vim.fn.expand("%:.") .. "#L" .. range
+end
+
+local function copyForClaude(text)
+	vim.fn.setreg("+", text)
+	vim.notify("Copied " .. text)
+end
+
+local function copyReference()
+	local visual = vim.fn.mode():match("[vV\22]")
+	copyForClaude(fileReference())
+	if visual then
+		vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "n", false)
+	end
+end
+
+local function copyReferenceWithDiagnostic()
+	local lines = { fileReference() }
+	for _, d in ipairs(vim.diagnostic.get(0, { lnum = vim.fn.line(".") - 1 })) do
+		table.insert(lines, d.message)
+	end
+	copyForClaude(table.concat(lines, "\n"))
+end
+
+local function salesforceKeymaps()
+	local function bmap(lhs, rhs, desc, silent)
+		vim.keymap.set("n", lhs, rhs, { buffer = true, silent = silent, desc = desc })
+	end
+
+	bmap("<leader>Sd", function()
+		vim.cmd("split | terminal sf project deploy start --source-dir " .. vim.fn.expand("%") .. " --wait 10")
+	end, "Deploy current file", true)
+	bmap("<leader>St", function()
+		local filename = vim.fn.expand("%:t:r")
+		vim.cmd("split | terminal sf force apex test run --classnames " .. filename .. " --resultformat human")
+	end, "Test current class", true)
+	bmap("<leader>Sr", function()
+		vim.cmd("split | terminal sf project retrieve start --source-dir " .. vim.fn.expand("%") .. " --json")
+	end, "Retrieve current file", true)
+	bmap("<leader>So", ":!sf config set target-org ", "Set target org", false)
+end
 
 function M.setup()
 	---- General ----
-	-- Better window navigation
-	keymap("n", "<C-h>", "<C-w>h", opts)
-	keymap("n", "<C-j>", "<C-w>j", opts)
-	keymap("n", "<C-k>", "<C-w>k", opts)
-	keymap("n", "<C-l>", "<C-w>l", opts)
+	map("n", "<C-Up>", ":resize -2<CR>", "Decrease height")
+	map("n", "<C-Down>", ":resize +2<CR>", "Increase height")
+	map("n", "<C-Left>", ":vertical resize -2<CR>", "Decrease width")
+	map("n", "<C-Right>", ":vertical resize +2<CR>", "Increase width")
 
-	-- Resize with arrows
-	keymap("n", "<C-Up>", ":resize -2<CR>", opts)
-	keymap("n", "<C-Down>", ":resize +2<CR>", opts)
-	keymap("n", "<C-Left>", ":vertical resize -2<CR>", opts)
-	keymap("n", "<C-Right>", ":vertical resize +2<CR>", opts)
+	map("n", "ss", ":split<CR>", "Split")
+	map("n", "vv", ":vsplit<CR>", "Vertical split")
+	map("n", "tss", ":new<CR>:terminal<CR>", "Terminal split")
+	map("n", "tvv", ":vnew<CR>:terminal<CR>", "Terminal vertical split")
+	map("n", "//", ":noh<CR>", "Clear highlight")
 
-	-- Splits
-	keymap("n", "ss", ":split<CR>", opts)
-	keymap("n", "vv", ":vsplit<CR>", opts)
+	map("n", "<S-l>", ":bnext<CR>", "Next buffer")
+	map("n", "<S-h>", ":bprevious<CR>", "Previous buffer")
+	map("n", "<Leader>qq", ":bd<CR>", "Close buffer")
 
-	-- Terminal splits
-	keymap("n", "tss", ":new<CR>:terminal<CR>", opts)
-	keymap("n", "tvv", ":vnew<CR>:terminal<CR>", opts)
+	map({ "n", "v" }, "<Leader>y", '"+y', "Yank to clipboard")
+	map("n", "<Leader>p", '"+p', "Paste from clipboard")
 
-	-- Remove highlight
-	keymap("n", "//", ":noh<CR>", opts)
+	map("v", "<", "<gv", "Indent left")
+	map("v", ">", ">gv", "Indent right")
 
-	-- Buffer navigation
-	keymap("n", "<S-l>", ":bnext<CR>", opts)
-	keymap("n", "<S-h>", ":bprevious<CR>", opts)
-	keymap("n", "<Leader>qq", ":bd<CR>", opts)
+	map("n", "<Leader>e", ":NvimTreeToggle<CR>", "File tree")
 
-	-- Clipboard
-	keymap({"n", "v"}, "<Leader>y", '"+y', opts)
-	keymap("n", "<Leader>p", '"+p', opts)
-
-	---- Telescope ----
-	keymap("n", "<Leader>f", ":Telescope find_files previewer=false theme=get_dropdown<CR>", opts)
-	keymap("n", "<Leader>F", ":Telescope current_buffer_fuzzy_find<CR>", opts)
-	keymap("n", "<Leader>b", ":Telescope buffers theme=ivy<CR>", opts)
-	keymap("n", "<Leader>g", ":Telescope live_grep<CR>", opts)
-	keymap("n", "<Leader>G", ":Telescope grep_string<CR>", opts)
-	keymap("n", "<Leader>o", ":Telescope oldfiles<CR>", opts)
-	keymap("n", "<Leader>m", ":Telescope marks bufnr=0<CR>", opts)
-	keymap("n", "<Leader>s", ":Telescope lsp_document_symbols<CR>", opts)
+	---- Find ----
+	map("n", "<leader>ff", "<cmd>Telescope find_files previewer=false theme=get_dropdown<CR>", "Files")
+	map("n", "<leader>fg", "<cmd>Telescope live_grep<CR>", "Grep")
+	map("n", "<leader>fw", "<cmd>Telescope grep_string<CR>", "Word under cursor")
+	map("n", "<leader>fb", "<cmd>Telescope buffers theme=ivy<CR>", "Buffers")
+	map("n", "<leader>fo", "<cmd>Telescope oldfiles<CR>", "Recent files")
+	map("n", "<leader>f/", "<cmd>Telescope current_buffer_fuzzy_find<CR>", "In buffer")
+	map("n", "<leader>fs", "<cmd>Telescope lsp_document_symbols<CR>", "Symbols")
+	map("n", "<leader>fm", "<cmd>Telescope marks bufnr=0<CR>", "Marks")
+	map("n", "<leader>fr", "<cmd>Telescope resume<CR>", "Resume last picker")
+	map("n", "<leader>fh", "<cmd>Telescope help_tags<CR>", "Help")
 
 	---- LSP ----
-	-- LSP keybindings (these will be overridden by buffer-local keymaps when LSP attaches)
-	keymap("n", "gR", ":Telescope lsp_references<CR>", opts)
-	keymap("n", "gD", vim.lsp.buf.declaration, opts)
-	keymap("n", "<leader>ld", ":Telescope lsp_definitions<CR>", opts)
-	keymap("n", "gd", vim.lsp.buf.definition, opts)
-	keymap("n", "<leader>li", ":Telescope lsp_implementations<CR>", opts)
-	keymap("n", "gi", vim.lsp.buf.implementation, opts)
-	keymap("n", "gt", ":Telescope lsp_type_definitions<CR>", opts)
-	keymap("n", "<leader>ca", vim.lsp.buf.code_action, opts)
-	keymap("n", "<leader>rn", vim.lsp.buf.rename, opts)
-	keymap("n", "<leader>D", ":Telescope diagnostics bufnr=0<CR>", opts)
-	keymap("n", "<leader>ld", vim.diagnostic.open_float, opts)
-	keymap("n", "]d", vim.diagnostic.goto_next, opts)
-	keymap("n", "[d", vim.diagnostic.goto_prev, opts)
-	keymap("n", "K", vim.lsp.buf.hover, opts)
-	keymap("n", "<leader>rs", ":LspRestart<CR>", opts)
+	map("n", "gd", vim.lsp.buf.definition, "Definition")
+	map("n", "gD", vim.lsp.buf.declaration, "Declaration")
+	map("n", "gi", vim.lsp.buf.implementation, "Implementation")
+	map("n", "K", vim.lsp.buf.hover, "Hover")
+	map("n", "gR", "<cmd>Telescope lsp_references<CR>", "References")
+	map("n", "gy", "<cmd>Telescope lsp_type_definitions<CR>", "Type definition")
+	map("n", "]d", function()
+		vim.diagnostic.jump({ count = 1, float = true })
+	end, "Next diagnostic")
+	map("n", "[d", function()
+		vim.diagnostic.jump({ count = -1, float = true })
+	end, "Previous diagnostic")
+	map("n", "<leader>lr", vim.lsp.buf.rename, "Rename")
+	map({ "n", "v" }, "<leader>la", vim.lsp.buf.code_action, "Code action")
+	map({ "n", "v" }, "<leader>lf", function()
+		require("conform").format({ lsp_fallback = true, timeout_ms = 5000 })
+	end, "Format")
+	map("n", "<leader>ld", vim.diagnostic.open_float, "Line diagnostic")
+	map("n", "<leader>lD", "<cmd>Telescope diagnostics bufnr=0<CR>", "Buffer diagnostics")
+	map("n", "<leader>li", "<cmd>Telescope lsp_implementations<CR>", "Implementations")
+	map("n", "<leader>lR", "<cmd>LspRestart<CR>", "Restart LSP")
 
-	-- Legacy telescope keybindings (kept for compatibility)
-	keymap("n", "<Leader>r", ":Telescope lsp_references<CR>", opts)
+	---- Git ----
+	map("n", "<leader>gd", "<cmd>DiffviewOpen<CR>", "Diff uncommitted")
+	map("n", "<leader>gm", diffBranch, "Diff branch vs main")
+	map("n", "<leader>gl", "<cmd>DiffviewOpen HEAD~1<CR>", "Diff last commit")
+	map("n", "<leader>gw", diffWorktree, "Diff another worktree")
+	map("n", "<leader>gh", "<cmd>DiffviewFileHistory %<CR>", "File history")
+	map("n", "<leader>gH", "<cmd>DiffviewFileHistory<CR>", "Branch history")
+	map("n", "<leader>gq", "<cmd>DiffviewClose<CR>", "Close diffview")
+	map("n", "<leader>gg", "<cmd>LazyGit<CR>", "LazyGit")
+	map("n", "<leader>gp", "<cmd>Gitsigns preview_hunk<CR>", "Preview hunk")
+	map("n", "<leader>gs", "<cmd>Gitsigns stage_hunk<CR>", "Stage hunk")
+	map("v", "<leader>gs", ":Gitsigns stage_hunk<CR>", "Stage hunk")
+	map("n", "<leader>gr", "<cmd>Gitsigns reset_hunk<CR>", "Reset hunk")
+	map("v", "<leader>gr", ":Gitsigns reset_hunk<CR>", "Reset hunk")
+	map("n", "<leader>gb", "<cmd>Gitsigns blame_line<CR>", "Blame line")
+	map("n", "]c", hunkJump("]c", "next"), "Next hunk")
+	map("n", "[c", hunkJump("[c", "prev"), "Previous hunk")
 
-	---- Visual ----
-	keymap("v", "<", "<gv", opts)
-	keymap("v", ">", ">gv", opts)
-
-	---- Plugins ----
-	-- NvimTree
-	keymap("n", "<Leader>e", ":NvimTreeToggle<CR>", opts)
+	---- Claude ----
+	map({ "n", "v" }, "<leader>cy", copyReference, "Copy file reference")
+	map("n", "<leader>cd", copyReferenceWithDiagnostic, "Copy reference + diagnostic")
 
 	---- Salesforce ----
-	keymap("n", "<Leader>sd", function()
-		vim.cmd("split | terminal sf project deploy start --source-dir " .. vim.fn.expand("%") .. " --wait 10")
-	end, { desc = "Deploy current file" })
-
-	keymap("n", "<Leader>st", function()
-		local filename = vim.fn.expand("%:t:r")
-		vim.cmd("split | terminal sf force apex test run --classnames " .. filename .. " --resultformat human")
-	end, { desc = "Test current class" })
-
-	keymap("n", "<Leader>sr", function()
-		vim.cmd("split | terminal sf project retrieve start --source-dir " .. vim.fn.expand("%") .. " --json")
-	end, { desc = "Retrieve current file" })
-
-	keymap("n", "<Leader>so", ":!sf config set target-org ", { desc = "Set target org" })
+	vim.api.nvim_create_autocmd("FileType", {
+		group = vim.api.nvim_create_augroup("_salesforce_keymaps", { clear = true }),
+		pattern = "apex",
+		callback = salesforceKeymaps,
+	})
 end
 
 return M

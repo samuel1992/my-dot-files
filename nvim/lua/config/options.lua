@@ -52,6 +52,9 @@ vim.filetype.add({
     cls = "apex",
     trigger = "apex",
     apex = "apex",
+    -- Nunjucks (Jinja2 for JS). htmldjango = html syntax + {% %}/{{ }} tags,
+    -- and being a real filetype it also drives treesitter/LSP/comments.
+    njk = "htmldjango",
   },
 })
 
@@ -145,6 +148,16 @@ api.nvim_create_autocmd("VimResized", {
   group = augroup("_auto_resize"),
   callback = function()
     vim.cmd("tabdo wincmd =")
+  end,
+})
+
+-- Buffers follow files an agent rewrites on disk
+api.nvim_create_autocmd({ "FocusGained", "BufEnter", "CursorHold" }, {
+  group = augroup("_reload_changed_files"),
+  callback = function()
+    if vim.fn.getcmdwintype() == "" then
+      vim.cmd("checktime")
+    end
   end,
 })
 
