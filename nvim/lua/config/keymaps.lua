@@ -22,10 +22,136 @@ local function diffWorktree()
 	end)
 end
 
-local function diffBranch()
+local function mainBranch()
 	vim.fn.system({ "git", "rev-parse", "--verify", "--quiet", "main" })
-	local base = vim.v.shell_error == 0 and "main" or "master"
-	vim.cmd("DiffviewOpen " .. base .. "...HEAD")
+	return vim.v.shell_error == 0 and "main" or "master"
+end
+
+local function diffBranch()
+	vim.cmd("DiffviewOpen " .. mainBranch() .. "...HEAD")
+end
+
+local function forkPoint()
+	local output = vim.fn.system({ "git", "merge-base", mainBranch(), "HEAD" })
+	if vim.v.shell_error ~= 0 then
+		return nil
+	end
+	return vim.trim(output)
+end
+
+local inlineDiffOn = false
+local inlineDiffBase = nil
+
+-- The colorscheme gives all of these the cursorline background, so the diff is invisible.
+local inlineDiffColours = {
+	GitSignsAddLn = "#0f3d2e",
+	GitSignsChangeLn = "#3b3a12",
+	GitSignsDeleteVirtLn = "#4b1f26",
+	GitSignsAddInline = "#1f6b47",
+	GitSignsChangeInline = "#6b6a1f",
+	GitSignsDeleteInline = "#8a2f38",
+	GitSignsAddLnInline = "#1f6b47",
+	GitSignsChangeLnInline = "#6b6a1f",
+	GitSignsDeleteLnInline = "#8a2f38",
+	GitSignsDeleteVirtLnInLine = "#8a2f38",
+}
+
+local function inlineDiffHighlights()
+	for group, bg in pairs(inlineDiffColours) do
+		vim.api.nvim_set_hl(0, group, { bg = bg })
+	end
+end
+
+local function setInlineDiff(enabled)
+	local gitsigns = require("gitsigns")
+	gitsigns.toggle_linehl(enabled)
+	gitsigns.toggle_word_diff(enabled)
+	require("gitsigns.config").config.show_deleted = enabled
+end
+
+local function inlineDiffOff()
+	setInlineDiff(false)
+	require("gitsigns").reset_base(true)
+	inlineDiffOn = false
+	inlineDiffBase = nil
+end
+
+local function repoRoot()
+	return vim.trim(vim.fn.system({ "git", "rev-parse", "--show-toplevel" }))
+end
+
+local function diffPreviewer(base, root)
+	local putils = require("telescope.previewers.utils")
+	return require("telescope.previewers").new_buffer_previewer({
+		title = "Diff vs main",
+		get_buffer_by_name = function(_, entry)
+			return entry.value
+		end,
+		define_preview = function(self, entry)
+			putils.job_maker({ "git", "--no-pager", "diff", base, "--", entry.value }, self.state.bufnr, {
+				value = entry.value,
+				bufname = self.state.bufname,
+				cwd = root,
+				callback = function(bufnr)
+					if vim.api.nvim_buf_is_valid(bufnr) then
+						putils.highlighter(bufnr, "diff")
+					end
+				end,
+			})
+		end,
+	})
+end
+
+local function pickChangedFiles(base)
+	if not base then
+		return require("telescope.builtin").git_status()
+	end
+
+	local root = repoRoot()
+	require("telescope.builtin").find_files({
+		prompt_title = "Changed vs main",
+		cwd = root,
+		find_command = { "git", "diff", "--name-only", base },
+		previewer = diffPreviewer(base, root),
+	})
+end
+
+local function inlineDiffAgainst(base)
+	require("gitsigns").change_base(base, true)
+	inlineDiffHighlights()
+	setInlineDiff(true)
+	inlineDiffOn = true
+	inlineDiffBase = base
+	pickChangedFiles(base)
+end
+
+local function inlineDiffVsMain()
+	local base = forkPoint()
+	if not base then
+		return vim.notify("No fork point found")
+	end
+	inlineDiffAgainst(base)
+end
+
+local function toggleInlineDiff()
+	if inlineDiffOn then
+		return inlineDiffOff()
+	end
+	inlineDiffAgainst(nil)
+end
+
+local function toggleInlineDiffVsMain()
+	if inlineDiffOn then
+		return inlineDiffOff()
+	end
+	inlineDiffVsMain()
+end
+
+local function pickInlineDiffFiles()
+	if not inlineDiffOn then
+		return inlineDiffVsMain()
+	end
+	pickChangedFiles(inlineDiffBase)
 end
 
 local function hunkJump(key, direction)
@@ -254,6 +380,9 @@ function M.setup()
 	map("n", "<leader>gh", "<cmd>DiffviewFileHistory %<CR>", "File history")
 	map("n", "<leader>gH", "<cmd>DiffviewFileHistory<CR>", "Branch history")
 	map("n", "<leader>gq", "<cmd>DiffviewClose<CR>", "Close diffview")
+	map("n", "<leader>gi", toggleInlineDiff, "Inline diff (uncommitted)")
+	map("n", "<leader>gI", toggleInlineDiffVsMain, "Inline diff vs main")
+	map("n", "<leader>gf", pickInlineDiffFiles, "Changed files")
 	map("n", "<leader>gg", "<cmd>LazyGit<CR>", "LazyGit")
 	map("n", "<leader>gp", "<cmd>Gitsigns preview_hunk<CR>", "Preview hunk")
 	map("n", "<leader>gs", "<cmd>Gitsigns stage_hunk<CR>", "Stage hunk")
