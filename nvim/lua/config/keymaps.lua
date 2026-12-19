@@ -38,35 +38,134 @@ local function hunkJump(key, direction)
 	end
 end
 
+local function worktreeRoot(gitDir)
+	if gitDir:match("/%.git$") then
+		return gitDir:sub(1, -6)
+	end
+
+	local pointer = gitDir .. "/gitdir"
+	if vim.fn.filereadable(pointer) == 0 then
+		return nil
+	end
+	local root = (vim.fn.readfile(pointer)[1] or ""):gsub("/%.git$", "")
+	return root
+end
+
+local function diffviewPath(name)
+	local gitDir, rest = name:match("^diffview://(.-/%.git)/(.+)$")
+	if not gitDir then
+		return nil
+	end
+
+	local worktree, inWorktree = rest:match("^worktrees/([^/]+)/(.+)$")
+	if worktree then
+		gitDir, rest = gitDir .. "/worktrees/" .. worktree, inWorktree
+	end
+
+	local rev, path = rest:match("^([^/]+)/(.+)$")
+	local root = worktreeRoot(gitDir)
+	if root and path then
+		path = root .. "/" .. path
+	end
+	return path, rev
+end
+
+local function bufferPath()
+	local path, rev = diffviewPath(vim.api.nvim_buf_get_name(0))
+	if not path then
+		return vim.fn.expand("%:p"), nil
+	end
+	return path, rev:match("^%x+$")
+end
+
+local function revisionSuffix(rev)
+	return rev and " (at " .. rev .. ")" or ""
+end
+
+local function rangeReference(first, last)
+	local path, rev = bufferPath()
+	local range = first == last and tostring(first) or first .. "-" .. last
+	return "@" .. path .. "#L" .. range .. revisionSuffix(rev)
+end
+
 local function fileReference()
-	local range = tostring(vim.fn.line("."))
+	local first, last = vim.fn.line("."), vim.fn.line(".")
 	if vim.fn.mode():match("[vV\22]") then
-		local first, last = vim.fn.line("v"), vim.fn.line(".")
-		first, last = math.min(first, last), math.max(first, last)
-		range = first == last and tostring(first) or first .. "-" .. last
+		first, last = math.min(vim.fn.line("v"), last), math.max(vim.fn.line("v"), last)
 	end
-	return "@" .. vim.fn.expand("%:.") .. "#L" .. range
+	return rangeReference(first, last)
 end
 
-local function copyForClaude(text)
-	vim.fn.setreg("+", text)
-	vim.notify("Copied " .. text)
-end
-
-local function copyReference()
-	local visual = vim.fn.mode():match("[vV\22]")
-	copyForClaude(fileReference())
-	if visual then
-		vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "n", false)
+local function hunkContaining(hunks, line)
+	for _, hunk in ipairs(hunks) do
+		local first = hunk.added.start
+		local last = first + math.max(hunk.added.count, 1) - 1
+		if line >= first and line <= last then
+			return first, last
+		end
 	end
 end
 
-local function copyReferenceWithDiagnostic()
-	local lines = { fileReference() }
+local function hunkReference()
+	local first, last = hunkContaining(require("gitsigns").get_hunks(0) or {}, vim.fn.line("."))
+	if not first then
+		return fileReference()
+	end
+	return rangeReference(first, last)
+end
+
+local function diagnosticReference()
+	local messages = {}
 	for _, d in ipairs(vim.diagnostic.get(0, { lnum = vim.fn.line(".") - 1 })) do
-		table.insert(lines, d.message)
+		table.insert(messages, d.message)
 	end
-	copyForClaude(table.concat(lines, "\n"))
+
+	if #messages == 0 then
+		return fileReference()
+	end
+	return fileReference() .. " " .. table.concat(messages, "; ")
+end
+
+local function sendToClaude(text)
+	require("config.claude").send(text)
+end
+
+local function liveReference()
+	local reference = fileReference()
+	if vim.fn.mode():match("[vV\22]") then
+		vim.cmd.normal({ "\27", bang = true })
+	end
+	return reference
+end
+
+local function sendLineReference()
+	sendToClaude(liveReference())
+end
+
+local function commentOnLines()
+	local reference = liveReference()
+	vim.ui.input({ prompt = "Claude: " }, function(input)
+		if input and vim.trim(input) ~= "" then
+			require("config.claude").submit(reference .. " " .. vim.trim(input))
+		end
+	end)
+end
+
+local function sendFileReference()
+	local path, rev = bufferPath()
+	sendToClaude("@" .. path .. revisionSuffix(rev))
+end
+
+local function sendDiagnosticReference()
+	sendToClaude(diagnosticReference())
+end
+
+local function sendHunkReference()
+	sendToClaude(hunkReference())
+end
+
+local function pickClaudePane()
+	require("config.claude").pickPane()
 end
 
 local function salesforceKeymaps()
@@ -150,7 +249,7 @@ function M.setup()
 	---- Git ----
 	map("n", "<leader>gd", "<cmd>DiffviewOpen<CR>", "Diff uncommitted")
 	map("n", "<leader>gm", diffBranch, "Diff branch vs main")
-	map("n", "<leader>gl", "<cmd>DiffviewOpen HEAD~1<CR>", "Diff last commit")
+	map("n", "<leader>gl", "<cmd>DiffviewOpen HEAD~1..HEAD<CR>", "Diff last commit")
 	map("n", "<leader>gw", diffWorktree, "Diff another worktree")
 	map("n", "<leader>gh", "<cmd>DiffviewFileHistory %<CR>", "File history")
 	map("n", "<leader>gH", "<cmd>DiffviewFileHistory<CR>", "Branch history")
@@ -166,8 +265,12 @@ function M.setup()
 	map("n", "[c", hunkJump("[c", "prev"), "Previous hunk")
 
 	---- Claude ----
-	map({ "n", "v" }, "<leader>cy", copyReference, "Copy file reference")
-	map("n", "<leader>cd", copyReferenceWithDiagnostic, "Copy reference + diagnostic")
+	map({ "n", "v" }, "<leader>cc", commentOnLines, "Comment on line/selection")
+	map({ "n", "v" }, "<leader>cr", sendLineReference, "Send line/selection reference")
+	map("n", "<leader>cf", sendFileReference, "Send file reference")
+	map("n", "<leader>cd", sendDiagnosticReference, "Send reference + diagnostic")
+	map("n", "<leader>ch", sendHunkReference, "Send hunk reference")
+	map("n", "<leader>cp", pickClaudePane, "Pick Claude pane")
 
 	---- Salesforce ----
 	vim.api.nvim_create_autocmd("FileType", {
